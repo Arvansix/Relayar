@@ -1,0 +1,1 @@
+{"description":"Rustudio MCP Relay for Railway (single user, in-memory)","engines":{"node":">=18"},"name":"rustudio-mcp-relay-railway","private":true,"scripts":{"start":"node server.mjs"},"type":"module","version":"1.0.0"}
