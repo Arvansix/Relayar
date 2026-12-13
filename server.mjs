@@ -168,7 +168,7 @@ async function handleMcp(req, res, key) {
   if (!keyCheck.ok) {
     return sendJson(res, 400, {
       jsonrpc: "2.0", id: rpcId,
-      error: { code: -32602, message: `Invalid MCP key: ${keyCheck.error}` },
+      error: { code: -32602, message: `Invalid MCP key: ${keyCheck.error} (received length ${typeof key === "string" ? key.length : 0})` },
     });
   }
 
@@ -258,7 +258,7 @@ const server = http.createServer(async (req, res) => {
     if (path === "/api/register") {
       return await handleRegister(req, res);
     }
-    const mcpMatch = path.match(/^\/(?:api\/)?mcp\/([A-Za-z0-9_-]+)\/?$/);
+    const mcpMatch = path.match(/^\/(?:api\/)?mcp\/(.+)\/?$/) || (path === "/api/mcp" || path === "/mcp" ? [null, req.headers["x-relay-key"] || ""] : null);
     if (mcpMatch) {
       if (!["POST", "GET", "DELETE"].includes(req.method)) {
         return sendJson(res, 405, {
