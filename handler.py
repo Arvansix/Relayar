@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """Claude guest-pass hunter — 24/7 asyncio worker.
 
-Menggantikan model cron: satu proses hidup terus, Bluesky firehose
-(event-driven, sub-detik) + pollers ringan untuk sumber lain.
-Dedupe di SQLite, race-safe via PRIMARY KEY.
+Bluesky firehose (event-driven) + pollers ringan untuk sumber lain.
+Dedupe di Postgres (Neon), race-safe via PRIMARY KEY. Tanpa volume.
 """
 from __future__ import annotations
 
@@ -30,7 +29,7 @@ logging.basicConfig(
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
     datefmt="%H:%M:%S",
 )
-logging.getLogger("httpx").setLevel(logging.WARNING)   # log HTTP terlalu berisik
+logging.getLogger("httpx").setLevel(logging.WARNING)
 log = logging.getLogger("hunter")
 
 ALERT_MIN_GAP = 1.2
@@ -44,14 +43,18 @@ def link_code(url: str) -> str:
 
 class Hunter:
     def __init__(self):
-        self.store = Store()
+        self.store = None
         self.token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
         self.owner = os.getenv("TELEGRAM_CHAT_ID", "").strip()
         self.http = None
         self.alerted = 0
 
-    async def start_http(self):
+    async def start(self):
         import httpx
+
+        self.store = Store()
+        await self.store.connect()
+
         self.http = httpx.AsyncClient(
             timeout=httpx.Timeout(25.0, connect=8.0),
             follow_redirects=True,
@@ -106,7 +109,7 @@ class Hunter:
         code = link_code(url)
         if not code:
             return
-        if not self.store.claim(code, url, source):
+        if not await self.store.claim(code, url, source):
             return
         if not await self.is_live(url):
             log.info("dead %s", code)
@@ -130,10 +133,10 @@ class Hunter:
                 if chat != self.owner:
                     continue
                 if text.startswith("/status"):
+                    seen = await self.store.count()
                     await self._api("sendMessage", {
                         "chat_id": chat,
-                        "text": (f"alive · seen={self.store.count()} · "
-                                 f"alerts={self.alerted}"),
+                        "text": (f"alive · seen={seen} · alerts={self.alerted}"),
                     })
             await asyncio.sleep(30)
 
@@ -142,9 +145,10 @@ class Hunter:
         from aiohttp import web
 
         async def h(request):
+            seen = await self.store.count()
             return web.json_response({
                 "ok": True,
-                "seen": self.store.count(),
+                "seen": seen,
                 "alerts": self.alerted,
             })
 
@@ -160,8 +164,8 @@ class Hunter:
 
 async def main():
     h = Hunter()
-    await h.start_http()
-    log.info("start seen=%d", h.store.count())
+    await h.start()
+    log.info("start seen=%d", await h.store.count())
 
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
@@ -190,9 +194,12 @@ async def main():
     for t in tasks:
         t.cancel()
     await asyncio.gather(*tasks, return_exceptions=True)
+
+    log.info("bye · alerts=%d", h.alerted)
     if h.http:
         await h.http.aclose()
-    log.info("bye · seen=%d alerts=%d", h.store.count(), h.alerted)
+    if h.store:
+        await h.store.close()
 
 
 if __name__ == "__main__":
