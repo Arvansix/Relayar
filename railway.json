@@ -1,1 +1,11 @@
-{"$schema":"https://railway.com/railway.schema.json","build":{"builder":"NIXPACKS"},"deploy":{"healthcheckPath":"/api/health","healthcheckTimeout":30,"restartPolicyMaxRetries":10,"restartPolicyType":"ON_FAILURE","startCommand":"node server.mjs"}}
+{
+  "$schema": "https://railway.com/railway.schema.json",
+  "build": {
+    "builder": "RAILPACK"
+  },
+  "deploy": {
+    "startCommand": "python3 hunter.py",
+    "cronSchedule": "*/10 * * * *",
+    "restartPolicyType": "NEVER"
+  }
+}
