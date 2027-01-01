@@ -1,6 +1,5 @@
 .env
-seen_links.txt
-hunter.log
-host_cooldown.json
-subscribers.json
+data/
 __pycache__/
+*.pyc
+hunter.log
