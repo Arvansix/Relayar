@@ -60,11 +60,10 @@ class Hunter:
         )
 
     # ---------- validation ----------
-
-    async def is_live(self, url: str) -> bool:
-        """404/410 = sudah ditebus orang lain. Selain itu anggap hidup."""
-        if not self.http:
-            return True
+        async def is_live(self, url: str) -> bool:
+        # claude.ai membalas 403 untuk semua HEAD (bot detection),
+        # jadi liveness tidak bisa ditentukan dari sini. Anggap hidup.
+        return True
         try:
             r = await self.http.head(url, timeout=10.0)
             if r.status_code in (404, 410):
