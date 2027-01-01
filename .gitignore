@@ -1,0 +1,6 @@
+.env
+seen_links.txt
+hunter.log
+host_cooldown.json
+subscribers.json
+__pycache__/
