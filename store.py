@@ -1,66 +1,74 @@
-"""SQLite dedupe store. Ganti seen_links.txt: 5-detik polling = ribuan
-baris/jam, file txt loaded ke memory tiap run adalah bottleneck."""
+"""SQLite diganti async Postgres (Neon). Interface sama: claim/mark/count.
+
+Kenapa Postgres: Railway tanpa volume menghapus data tiap redeploy.
+Neon free tier persistent, dan tidak butuh volume sama sekali.
+"""
 from __future__ import annotations
 
-import sqlite3
+import os
 import time
-from pathlib import Path
 
-DB_PATH = Path(__file__).resolve().parent / "data" / "seen.db"
-DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+import asyncpg
+
+DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS seen(
-    code      TEXT PRIMARY KEY,
-    url       TEXT NOT NULL,
-    source    TEXT,
-    first_seen REAL NOT NULL
+    code       TEXT PRIMARY KEY,
+    url        TEXT NOT NULL,
+    source     TEXT,
+    first_seen DOUBLE PRECISION NOT NULL
 );
-CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT);
 """
 
 
 class Store:
-    def __init__(self, path: Path = DB_PATH):
-        self.conn = sqlite3.connect(str(path), check_same_thread=False)
-        self.conn.execute("PRAGMA journal_mode=WAL")
-        self.conn.execute("PRAGMA synchronous=NORMAL")
-        self.conn.executescript(_SCHEMA)
-        self.conn.commit()
+    def __init__(self):
+        self.pool: asyncpg.Pool | None = None
 
-    def claim(self, code: str, url: str, source: str) -> bool:
-        """True kalau kode ini BARU. False kalau sudah ada (race-safe)."""
-        try:
-            self.conn.execute(
-                "INSERT INTO seen(code, url, source, first_seen) VALUES(?,?,?,?)",
-                (code, url, source, time.time()),
-            )
-            self.conn.commit()
-            return True
-        except sqlite3.IntegrityError:
-            return False
-
-    def mark(self, code: str, url: str, source: str) -> None:
-        """Catat tanpa peduli baru/lama (dipakai untuk link mati)."""
-        try:
-            self.conn.execute(
-                "INSERT INTO seen(code, url, source, first_seen) VALUES(?,?,?,?)",
-                (code, url, source, time.time()),
-            )
-            self.conn.commit()
-        except sqlite3.IntegrityError:
-            pass
-
-    def count(self) -> int:
-        return self.conn.execute("SELECT COUNT(*) FROM seen").fetchone()[0]
-
-    def get_meta(self, k: str) -> str | None:
-        row = self.conn.execute("SELECT v FROM meta WHERE k=?", (k,)).fetchone()
-        return row[0] if row else None
-
-    def set_meta(self, k: str, v: str) -> None:
-        self.conn.execute(
-            "INSERT INTO meta(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v",
-            (k, v),
+    async def connect(self) -> None:
+        if not DATABASE_URL:
+            raise RuntimeError("DATABASE_URL tidak diset")
+        self.pool = await asyncpg.create_pool(
+            DATABASE_URL,
+            min_size=1,
+            max_size=4,
+            command_timeout=10,
+            ssl="require",
         )
-        self.conn.commit()
+        async with self.pool.acquire() as conn:
+            await conn.execute(_SCHEMA)
+
+    async def close(self) -> None:
+        if self.pool:
+            await self.pool.close()
+
+    async def claim(self, code: str, url: str, source: str) -> bool:
+        """True kalau kode BARU. False kalau sudah ada (race-safe)."""
+        assert self.pool is not None
+        async with self.pool.acquire() as conn:
+            try:
+                row = await conn.fetchval(
+                    "INSERT INTO seen(code, url, source, first_seen) "
+                    "VALUES($1,$2,$3,$4) ON CONFLICT (code) DO NOTHING "
+                    "RETURNING 1",
+                    code, url, source, time.time(),
+                )
+                return row == 1
+            except Exception:
+                return False
+
+    async def mark(self, code: str, url: str, source: str) -> None:
+        assert self.pool is not None
+        async with self.pool.acquire() as conn:
+            await conn.execute(
+                "INSERT INTO seen(code, url, source, first_seen) "
+                "VALUES($1,$2,$3,$4) ON CONFLICT (code) DO NOTHING",
+                code, url, source, time.time(),
+            )
+
+    async def count(self) -> int:
+        assert self.pool is not None
+        async with self.pool.acquire() as conn:
+            n = await conn.fetchval("SELECT COUNT(*) FROM seen")
+            return int(n or 0)
