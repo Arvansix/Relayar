@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import asyncio
 import html
-import json
 import logging
 import os
 import signal
@@ -18,7 +17,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlparse
 
-import httpx
 from dotenv import load_dotenv
 
 from sources import bluesky, pollers
@@ -32,14 +30,16 @@ logging.basicConfig(
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
     datefmt="%H:%M:%S",
 )
+logging.getLogger("httpx").setLevel(logging.WARNING)   # log HTTP terlalu berisik
 log = logging.getLogger("hunter")
 
-LINK_RE_CODE = lambda u: urlparse(u).path.rstrip("/").rsplit("/", 1)[-1]
-
-# Rate limit alert: jangan lebih dari N pesan per menit.
 ALERT_MIN_GAP = 1.2
 _last_alert = 0.0
 _alert_lock = asyncio.Lock()
+
+
+def link_code(url: str) -> str:
+    return urlparse(url).path.rstrip("/").rsplit("/", 1)[-1]
 
 
 class Hunter:
@@ -47,11 +47,11 @@ class Hunter:
         self.store = Store()
         self.token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
         self.owner = os.getenv("TELEGRAM_CHAT_ID", "").strip()
-        self.http: httpx.AsyncClient | None = None
+        self.http = None
         self.alerted = 0
-        self.dropped = 0
 
     async def start_http(self):
+        import httpx
         self.http = httpx.AsyncClient(
             timeout=httpx.Timeout(25.0, connect=8.0),
             follow_redirects=True,
@@ -59,23 +59,10 @@ class Hunter:
             headers={"User-Agent": pollers.BROWSER_UA},
         )
 
-    # ---------- validation ----------
-        async def is_live(self, url: str) -> bool:
+    async def is_live(self, url: str) -> bool:
         # claude.ai membalas 403 untuk semua HEAD (bot detection),
         # jadi liveness tidak bisa ditentukan dari sini. Anggap hidup.
         return True
-        try:
-            r = await self.http.head(url, timeout=10.0)
-            if r.status_code in (404, 410):
-                return False
-            if r.status_code == 405:
-                r = await self.http.get(url, timeout=10.0)
-                return r.status_code not in (404, 410)
-            return True
-        except Exception:
-            return True   # network error != mati
-
-    # ---------- telegram ----------
 
     async def _api(self, method: str, payload: dict) -> dict:
         if not self.token:
@@ -98,7 +85,8 @@ class Hunter:
                 await asyncio.sleep(ALERT_MIN_GAP - gap)
             _last_alert = time.time()
 
-            stamp = datetime.now(timezone.utc).astimezone().strftime("%Y-%m-%d %H:%M:%S %Z")
+            stamp = datetime.now(timezone.utc).astimezone().strftime(
+                "%Y-%m-%d %H:%M:%S %Z")
             text = (
                 "🚨 <b>[CLAUDE GUEST PASS]</b>\n\n"
                 f"🔗 {html.escape(url)}\n"
@@ -112,31 +100,20 @@ class Hunter:
                 "disable_web_page_preview": True,
             })
             self.alerted += 1
-            log.info("ALERT %s <- %s", LINK_RE_CODE(url), source)
-
-    # ---------- main callback ----------
+            log.info("ALERT %s <- %s", link_code(url), source)
 
     async def on_link(self, url: str, source: str):
-        code = LINK_RE_CODE(url)
+        code = link_code(url)
         if not code:
             return
-
-        # Claim duluan: yang menang duluan yang dapat. Kalau sumber lain
-        # menemukan kode yang sama 2 detik kemudian, INSERT gagal.
         if not self.store.claim(code, url, source):
             return
-
         if not await self.is_live(url):
-            log.info("dead %s (404/410)", code)
-            return   # sudah tercatat sebagai seen, tidak dicek ulang
-
+            log.info("dead %s", code)
+            return
         await self.alert(url, source)
 
-    # ---------- telegram commands (non-blocking, lambat) ----------
-
     async def command_loop(self):
-        """getUpdates ringan tiap 30s. Cukup untuk /start /stop /status.
-        Bukan realtime — tapi tidak perlu realtime."""
         offset = 0
         while True:
             data = await self._api("getUpdates", {
@@ -151,15 +128,14 @@ class Hunter:
                 if not chat or not text.startswith("/"):
                     continue
                 if chat != self.owner:
-                    continue   # single-user bot
+                    continue
                 if text.startswith("/status"):
                     await self._api("sendMessage", {
                         "chat_id": chat,
-                        "text": f"alive · seen={self.store.count()} · alerts={self.alerted}",
+                        "text": (f"alive · seen={self.store.count()} · "
+                                 f"alerts={self.alerted}"),
                     })
             await asyncio.sleep(30)
-
-    # ---------- health (biar Railway tidak idle) ----------
 
     async def health_server(self):
         port = int(os.getenv("PORT", "8080"))
@@ -167,7 +143,9 @@ class Hunter:
 
         async def h(request):
             return web.json_response({
-                "ok": True, "seen": self.store.count(), "alerts": self.alerted,
+                "ok": True,
+                "seen": self.store.count(),
+                "alerts": self.alerted,
             })
 
         app = web.Application()
@@ -183,7 +161,7 @@ class Hunter:
 async def main():
     h = Hunter()
     await h.start_http()
-    log.info("start seen=%d owner=%s", h.store.count(), h.owner[:6] + "…")
+    log.info("start seen=%d", h.store.count())
 
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
