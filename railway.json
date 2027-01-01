@@ -4,8 +4,8 @@
     "builder": "RAILPACK"
   },
   "deploy": {
-    "startCommand": "python3 hunter.py",
-    "cronSchedule": "*/10 * * * *",
-    "restartPolicyType": "NEVER"
+    "startCommand": "python3 handler.py",
+    "restartPolicyType": "ALWAYS",
+    "restartPolicyMaxRetries": 10
   }
 }
